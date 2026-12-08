@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -13,6 +14,9 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
+
+from scope import assert_authorized_target
 
 # Logging Configuration
 LOG_FORMAT = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
@@ -177,8 +181,10 @@ class SecurityScanManager:
             return ScanResult(target=target, profile_name=profile_name, timestamp=datetime.now().isoformat(), error_message=f"Unknown profile: {profile_name}")
 
     def run_batch_scan(self, targets: List[str], profiles: List[str], output_dir: str = "scan_results") -> Dict[str, Any]:
+        for target in targets:
+            assert_authorized_target(target)
         out_path = Path(output_dir)
-        out_path.mkdir(exist_ok=True)
+        out_path.mkdir(parents=True, exist_ok=True)
         results = []
 
         with ThreadPoolExecutor(max_workers=self.concurrency) as executor:
@@ -201,7 +207,7 @@ class SecurityScanManager:
         }
 
         for target in targets:
-            clean_target = target.replace("http://", "").replace("https://", "").replace("/", "_")
+            clean_target = re.sub(r"[^a-zA-Z0-9._-]", "_", urlparse(target).hostname or target)
             file_path = out_path / f"{clean_target}_phase4_results.json"
             with open(file_path, "w") as f:
                 json.dump(summary, f, indent=4)
@@ -215,12 +221,13 @@ def main():
     parser.add_argument("--profiles", "-p", nargs="+", choices=list(SECURITY_PROFILES.keys()), default=["HTTP_HEADERS"])
     parser.add_argument("--concurrency", "-c", type=int, default=DEFAULT_CONCURRENCY)
     parser.add_argument("--timeout", "-T", type=float, default=HTTP_TIMEOUT)
+    parser.add_argument("--output-dir", "-o", default="scan_results")
 
     args = parser.parse_args()
     target_list = [t.strip() for t in args.targets.split(",") if t.strip()]
 
     manager = SecurityScanManager(concurrency=args.concurrency)
-    output = manager.run_batch_scan(target_list, args.profiles)
+    output = manager.run_batch_scan(target_list, args.profiles, output_dir=args.output_dir)
 
     print(f"\n[+] Phase 4 Scan Complete. Handled {len(target_list)} targets.")
     print(json.dumps(output, indent=2))

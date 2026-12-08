@@ -4,7 +4,10 @@ services:
     build: .
     container_name: 0xghost
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    environment:
+      HOST: 0.0.0.0
+      OXGHOST_ALLOWED_TARGETS: ${OXGHOST_ALLOWED_TARGETS:-}
     volumes:
       - ./:/opt/0xGhost
     stdin_open: true

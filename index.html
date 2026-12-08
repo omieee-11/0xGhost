@@ -23,7 +23,7 @@
 
   <main class="mx-auto grid max-w-7xl gap-6 p-4 lg:grid-cols-3">
     <section class="panel rounded-lg p-5 lg:col-span-1">
-      <h2 class="mb-4 text-sm font-bold text-red-400">// TARGET CONFIGURATION</h2>
+      <h2 class="mb-4 text-sm font-bold text-red-400">// AUTHORIZED TARGET CONFIGURATION</h2>
       <form id="scan-form" class="space-y-4">
         <label class="block text-xs uppercase text-red-300">Target domain / IP
           <input id="target-input" required autocomplete="off" placeholder="example.com"
@@ -31,15 +31,16 @@
         </label>
         <label class="block text-xs uppercase text-red-300">Profile
           <select id="scan-profile" class="mt-2 w-full rounded border border-red-700/60 bg-black px-3 py-3 text-sm text-red-100">
-            <option value="FULL_ATTACK_PIPELINE">Full pipeline</option>
-            <option value="AGGRESSIVE_RECON">Aggressive reconnaissance</option>
-            <option value="DEEP_EXPLOIT_AUDIT">Deep vulnerability audit</option>
+            <option value="FULL_ATTACK_PIPELINE">Full assessment</option>
+            <option value="AGGRESSIVE_RECON">Reconnaissance</option>
+            <option value="DEEP_EXPLOIT_AUDIT">Deep vulnerability assessment</option>
             <option value="WEB_BRUTE">Web content discovery</option>
           </select>
         </label>
+        <p id="scope-help" class="text-xs text-amber-300">Configure OXGHOST_ALLOWED_TARGETS on the server before starting a scan.</p>
         <div class="flex gap-2">
-          <button id="start-btn" class="flex-1 rounded border border-red-600 bg-red-950 px-4 py-3 text-sm font-bold text-red-100 hover:bg-red-900">START SCAN</button>
-          <button id="abort-btn" type="button" disabled class="rounded border border-zinc-700 px-4 py-3 text-sm text-zinc-400 disabled:opacity-40">ABORT</button>
+          <button id="start-btn" disabled class="flex-1 rounded border border-red-600 bg-red-950 px-4 py-3 text-sm font-bold text-red-100 hover:bg-red-900 disabled:opacity-40">START SCAN</button>
+          <button id="abort-btn" type="button" disabled class="rounded border border-zinc-700 px-4 py-3 text-sm text-zinc-400 disabled:opacity-40">CANCEL</button>
         </div>
       </form>
       <div id="phase-list" class="mt-6 space-y-2 text-xs"></div>
@@ -48,14 +49,20 @@
     <section class="space-y-6 lg:col-span-2">
       <div class="panel rounded-lg p-5">
         <div class="mb-2 flex justify-between text-xs text-red-400"><span>// LIVE STATUS</span><span id="job-id">JOB_ID: NONE</span></div>
-        <div id="terminal" class="h-56 overflow-y-auto rounded border border-red-950 bg-black p-3 text-xs text-red-300"></div>
+        <div id="terminal" class="h-48 overflow-y-auto rounded border border-red-950 bg-black p-3 text-xs text-red-300"></div>
       </div>
       <div class="panel rounded-lg p-5">
         <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-red-950 pb-3">
-          <div class="flex gap-2"><button data-tab="summary" class="tab rounded bg-red-950 px-3 py-2 text-xs text-red-100">SUMMARY</button><button data-tab="json" class="tab rounded px-3 py-2 text-xs text-red-400">RAW JSON</button></div>
-          <div class="flex gap-2"><button id="copy-btn" disabled class="rounded border border-red-700 px-3 py-2 text-xs disabled:opacity-40">COPY</button><button id="export-btn" disabled class="rounded border border-red-700 px-3 py-2 text-xs disabled:opacity-40">DOWNLOAD</button></div>
+          <div class="flex gap-2">
+            <button data-tab="summary" class="tab rounded bg-red-950 px-3 py-2 text-xs text-red-100">DETAILED REPORT</button>
+            <button data-tab="json" class="tab rounded px-3 py-2 text-xs text-red-400">RAW JSON</button>
+          </div>
+          <div class="flex gap-2">
+            <button id="copy-btn" disabled class="rounded border border-red-700 px-3 py-2 text-xs disabled:opacity-40">COPY</button>
+            <button id="export-btn" disabled class="rounded border border-red-700 px-3 py-2 text-xs disabled:opacity-40">DOWNLOAD</button>
+          </div>
         </div>
-        <div id="summary" class="text-xs text-red-200">No report available. Start an authorized scan to populate the dashboard.</div>
+        <div id="summary" class="space-y-4 text-xs text-red-200">No report available. Only scan targets included in the server's authorized scope.</div>
         <pre id="json" class="hidden h-96 overflow-auto rounded bg-black p-3 text-xs text-red-300">{}</pre>
       </div>
     </section>
@@ -63,31 +70,183 @@
 
   <script>
     const phases = ['OSINT.PY', 'NET.py', 'VULN.py', 'SECURITY.py', 'LAST.py'];
-    const state = { jobId: null, report: null, timer: null };
+    const state = { jobId: null, report: null, timer: null, lastStatus: null, busy: false };
     const $ = id => document.getElementById(id);
-    const log = (message, type='info') => { const line=document.createElement('div'); line.textContent=`[${new Date().toLocaleTimeString()}] ${message}`; line.className=type==='error'?'text-rose-400':type==='success'?'text-green-300':'text-red-300'; $('terminal').appendChild(line); $('terminal').scrollTop=$('terminal').scrollHeight; };
-    const setPhaseState = (index, status) => { const el=document.querySelector(`[data-phase="${index}"]`); if (el) { el.querySelector('span:last-child').textContent=status; el.querySelector('span:last-child').className=status==='RUNNING'?'text-amber-300':'text-red-300'; } };
-    $('phase-list').innerHTML = phases.map((name,i)=>`<div data-phase="${i}" class="flex justify-between rounded border border-red-950 bg-black/40 p-2"><span>[P${i+1}] ${name}</span><span class="text-zinc-500">IDLE</span></div>`).join('');
+    const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+      '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#039;'
+    }[c]));
+    const log = (message, type='info') => {
+      const line = document.createElement('div');
+      line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+      line.className = type === 'error' ? 'text-rose-400' : type === 'success' ? 'text-green-300' : 'text-red-300';
+      $('terminal').appendChild(line);
+      $('terminal').scrollTop = $('terminal').scrollHeight;
+    };
+    const setPhaseState = (index, status) => {
+      const el = document.querySelector(`[data-phase="${index}"]`);
+      if (!el) return;
+      const badge = el.querySelector('span:last-child');
+      badge.textContent = status;
+      badge.className = status === 'RUNNING' ? 'text-amber-300'
+        : status === 'COMPLETED' ? 'text-green-400'
+        : status === 'FAILED' ? 'text-rose-400'
+        : 'text-zinc-400';
+    };
 
-    async function requestJSON(url, options={}) { const response=await fetch(url, options); const data=await response.json().catch(()=>({error:'Invalid server response'})); if(!response.ok && response.status!==202) throw new Error(data.error || `HTTP ${response.status}`); return data; }
-    async function checkServer() { try { await requestJSON('/api/health'); $('server-status').textContent='SERVER ONLINE'; $('server-status').className='text-xs text-green-400'; } catch(e) { $('server-status').textContent='SERVER UNAVAILABLE'; $('server-status').className='text-xs text-rose-400'; } }
+    $('phase-list').innerHTML = phases.map((name, i) =>
+      `<div data-phase="${i}" class="flex justify-between rounded border border-red-950 bg-black/40 p-2"><span>[P${i+1}] ${name}</span><span class="text-zinc-500">IDLE</span></div>`
+    ).join('');
+
+    async function requestJSON(url, options={}) {
+      const response = await fetch(url, options);
+      const data = await response.json().catch(() => ({error: 'Invalid server response'}));
+      if (!response.ok && response.status !== 202) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    }
+
+    async function checkServer() {
+      try {
+        const health = await requestJSON('/api/health');
+        if (health.authorized_scope_configured) {
+          $('server-status').textContent = 'SERVER ONLINE / SCOPE READY';
+          $('server-status').className = 'text-xs text-green-400';
+          $('scope-help').textContent = 'The server restricts scans to OXGHOST_ALLOWED_TARGETS.';
+          $('scope-help').className = 'text-xs text-green-300';
+          $('start-btn').disabled = false;
+        } else {
+          $('server-status').textContent = 'SERVER ONLINE / SCOPE REQUIRED';
+          $('server-status').className = 'text-xs text-amber-300';
+          $('scope-help').textContent = health.configuration_error || 'Configure OXGHOST_ALLOWED_TARGETS on the server before starting a scan.';
+          $('start-btn').disabled = true;
+        }
+      } catch (error) {
+        $('server-status').textContent = 'SERVER UNAVAILABLE';
+        $('server-status').className = 'text-xs text-rose-400';
+        $('start-btn').disabled = true;
+      }
+    }
+
+    function finishUI(message, type) {
+      clearTimeout(state.timer);
+      state.busy = false;
+      $('start-btn').disabled = false;
+      $('abort-btn').disabled = true;
+      log(message, type);
+    }
+
     async function pollJob() {
+      if (!state.jobId || !state.busy) return;
+      try {
+        const status = await requestJSON(`/api/status/${state.jobId}`);
+        if (Array.isArray(status.phases)) status.phases.forEach((phase, i) => setPhaseState(i, phase.status || 'IDLE'));
+        const signature = JSON.stringify(status.phases) + status.status;
+        if (signature !== state.lastStatus) {
+          state.lastStatus = signature;
+          const active = (status.phases || []).find(phase => phase.status === 'RUNNING');
+          log(`Job: ${status.status}${active ? ` (${active.name})` : ''}`);
+        }
+        if (status.status === 'done' || status.status === 'cancelled') {
+          state.report = await requestJSON(`/api/result/${state.jobId}`);
+          renderReport();
+          finishUI(status.status === 'done' ? 'Assessment completed' : 'Assessment cancelled', status.status === 'done' ? 'success' : 'error');
+          return;
+        }
+        if (status.status === 'error') {
+          finishUI(status.error || 'Assessment failed', 'error');
+          return;
+        }
+      } catch (error) {
+        log(error.message, 'error');
+      }
+      state.timer = setTimeout(pollJob, 2500);
+    }
+
+    function renderReport() {
+      const report = state.report || {};
+      const summary = report.summary || {};
+      const counts = summary.counts || {};
+      $('json').textContent = JSON.stringify(report, null, 2);
+      $('copy-btn').disabled = false;
+      $('export-btn').disabled = false;
+
+      const vulnerabilities = (summary.vulnerabilities || []).map(item =>
+        `<tr class="border-b border-red-950/50"><td class="p-2 font-bold">${escapeHTML(item.severity)}</td><td class="p-2">${escapeHTML(item.title)}</td><td class="p-2">${escapeHTML(item.url || item.target)}</td></tr>`
+      ).join('') || '<tr><td colspan="3" class="p-2 text-zinc-500">No vulnerabilities reported.</td></tr>';
+      const ports = (summary.open_ports || []).map(item =>
+        `<tr class="border-b border-red-950/50"><td class="p-2">${escapeHTML(item.target)}</td><td class="p-2">${escapeHTML((item.ports || []).join(', '))}</td><td class="p-2">${escapeHTML(Object.entries(item.services || {}).map(([port, service]) => `${port}/${service.name}`).join(', '))}</td></tr>`
+      ).join('') || '<tr><td colspan="3" class="p-2 text-zinc-500">No open ports detected.</td></tr>';
+      const runs = (report.run_log || []).map(item =>
+        `<tr class="border-b border-red-950/50"><td class="p-2">${escapeHTML(item.script)}</td><td class="p-2">${item.skipped ? 'SKIPPED' : item.rc === 0 ? 'OK' : 'WARN'}</td><td class="p-2">${escapeHTML((item.targets || []).length)} target(s)</td></tr>`
+      ).join('');
+
+      $('summary').innerHTML = `
+        <div class="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div class="rounded border border-red-950 p-3"><b>Target</b><br>${escapeHTML(report.target)}</div>
+          <div class="rounded border border-red-950 p-3"><b>Subdomains</b><br>${counts.subdomains ?? 0}</div>
+          <div class="rounded border border-red-950 p-3"><b>Live Hosts</b><br>${counts.live_hosts ?? 0}</div>
+          <div class="rounded border border-red-950 p-3"><b>Vulnerabilities</b><br>${counts.vulnerabilities ?? 0}</div>
+          <div class="rounded border border-red-950 p-3"><b>URLs Found</b><br>${counts.discovered_urls ?? 0}</div>
+          <div class="rounded border border-red-950 p-3"><b>Missing Tools</b><br>${(report.missing_tools || []).length}</div>
+        </div>
+        ${(report.missing_tools || []).length ? `<div class="rounded border border-amber-800/60 bg-amber-950/20 p-3 text-amber-300"><b>Missing CLI tools:</b> ${escapeHTML(report.missing_tools.join(', '))}</div>` : ''}
+        ${(report.excluded_out_of_scope_targets || []).length ? `<div class="rounded border border-amber-800/60 p-3 text-amber-300"><b>Out-of-scope discovered targets excluded:</b> ${escapeHTML(report.excluded_out_of_scope_targets.join(', '))}</div>` : ''}
+        <div><h3 class="mb-2 font-bold text-red-400">OPEN PORTS &amp; SERVICES</h3><div class="overflow-auto rounded border border-red-950"><table class="w-full text-left"><thead><tr class="border-b border-red-950"><th class="p-2">Host</th><th class="p-2">Ports</th><th class="p-2">Services</th></tr></thead><tbody>${ports}</tbody></table></div></div>
+        <div><h3 class="mb-2 font-bold text-red-400">VULNERABILITIES</h3><div class="overflow-auto rounded border border-red-950"><table class="w-full text-left"><thead><tr class="border-b border-red-950"><th class="p-2">Severity</th><th class="p-2">Title</th><th class="p-2">Target / URL</th></tr></thead><tbody>${vulnerabilities}</tbody></table></div></div>
+        <div><h3 class="mb-2 font-bold text-red-400">PHASE EXECUTION LOG</h3><div class="overflow-auto rounded border border-red-950"><table class="w-full text-left"><thead><tr class="border-b border-red-950"><th class="p-2">Phase</th><th class="p-2">Status</th><th class="p-2">Scope</th></tr></thead><tbody>${runs}</tbody></table></div></div>`;
+    }
+
+    $('scan-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const target = $('target-input').value.trim();
+      if (!target || state.busy) return;
+      state.busy = true;
+      $('start-btn').disabled = true;
+      $('abort-btn').disabled = false;
+      $('terminal').textContent = '';
+      $('summary').textContent = 'Assessment queued...';
+      state.lastStatus = null;
+      phases.forEach((_, index) => setPhaseState(index, 'QUEUED'));
+      log(`Submitting authorized assessment for ${target}`);
+      try {
+        const response = await requestJSON('/api/scan', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({target, profile: $('scan-profile').value})
+        });
+        state.jobId = response.job_id;
+        $('job-id').textContent = `JOB_ID: ${state.jobId}`;
+        log(`Job accepted: ${state.jobId}`, 'success');
+        pollJob();
+      } catch (error) {
+        finishUI(error.message, 'error');
+      }
+    });
+
+    $('abort-btn').addEventListener('click', async () => {
       if (!state.jobId) return;
       try {
-        const status=await requestJSON(`/api/status/${state.jobId}`); log(`Job status: ${status.status}`);
-        if(status.status==='running') phases.forEach((_,i)=>setPhaseState(i, 'RUNNING'));
-        if(status.status==='done') { clearInterval(state.timer); phases.forEach((_,i)=>setPhaseState(i, 'COMPLETED')); state.report=await requestJSON(`/api/result/${state.jobId}`); renderReport(); finishUI('Scan completed', 'success'); }
-        if(status.status==='error') { clearInterval(state.timer); finishUI(status.error || 'Scan failed', 'error'); }
-      } catch(e) { log(e.message, 'error'); }
-    }
-    function finishUI(message,type) { $('start-btn').disabled=false; $('abort-btn').disabled=true; log(message,type); }
-    function renderReport() { const text=JSON.stringify(state.report,null,2); $('json').textContent=text; $('copy-btn').disabled=false; $('export-btn').disabled=false; const runs=state.report.run_log||[]; $('summary').innerHTML=`<div class="grid gap-3 sm:grid-cols-3"><div class="rounded border border-red-950 p-3"><b>Target</b><br>${escapeHTML(state.report.target||'')}</div><div class="rounded border border-red-950 p-3"><b>Missing tools</b><br>${state.report.missing_tools?.length||0}</div><div class="rounded border border-red-950 p-3"><b>Phases</b><br>${runs.length}</div></div><div class="mt-4 overflow-auto"><table class="w-full text-left"><thead><tr class="border-b border-red-950"><th class="p-2">Phase</th><th class="p-2">Status</th><th class="p-2">Details</th></tr></thead><tbody>${runs.map(r=>`<tr class="border-b border-red-950/50"><td class="p-2">${escapeHTML(r.script||'')}</td><td class="p-2">${r.skipped?'SKIPPED':r.rc===0?'OK':'WARN'}</td><td class="p-2">${escapeHTML((r.stderr||'').slice(0,240))}</td></tr>`).join('')}</tbody></table></div>`; }
-    const escapeHTML=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
+        await requestJSON(`/api/scan/${state.jobId}`, {method: 'DELETE'});
+        $('abort-btn').disabled = true;
+        log('Cancellation requested; the active phase will finish before the pipeline stops.', 'error');
+      } catch (error) {
+        log(error.message, 'error');
+      }
+    });
 
-    $('scan-form').addEventListener('submit', async event => { event.preventDefault(); const target=$('target-input').value.trim(); if(!target) return; $('start-btn').disabled=true; $('abort-btn').disabled=false; $('terminal').innerHTML=''; $('summary').textContent='Scan queued...'; phases.forEach((_,i)=>setPhaseState(i,'QUEUED')); log(`Submitting authorized scan for ${target}`); try { const data=await requestJSON('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target,profile:$('scan-profile').value})}); state.jobId=data.job_id; $('job-id').textContent=`JOB_ID: ${state.jobId}`; log(`Job accepted: ${state.jobId}`,'success'); state.timer=setInterval(pollJob,3000); await pollJob(); } catch(e) { finishUI(e.message,'error'); } });
-    $('abort-btn').addEventListener('click', async()=>{ if(!state.jobId) return; try { await requestJSON(`/api/scan/${state.jobId}`,{method:'DELETE'}); clearInterval(state.timer); finishUI('Scan aborted by operator','error'); } catch(e) { log(e.message,'error'); } });
-    document.querySelectorAll('.tab').forEach(button=>button.addEventListener('click',()=>{ document.querySelectorAll('.tab').forEach(b=>b.classList.remove('bg-red-950','text-red-100')); button.classList.add('bg-red-950','text-red-100'); $('summary').classList.toggle('hidden',button.dataset.tab!=='summary'); $('json').classList.toggle('hidden',button.dataset.tab!=='json'); }));
-    $('copy-btn').addEventListener('click',()=>navigator.clipboard.writeText($('json').textContent)); $('export-btn').addEventListener('click',()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([$('json').textContent],{type:'application/json'})); a.download=`0xghost-report-${Date.now()}.json`; a.click(); });
+    document.querySelectorAll('.tab').forEach(button => button.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(item => item.classList.remove('bg-red-950', 'text-red-100'));
+      button.classList.add('bg-red-950', 'text-red-100');
+      $('summary').classList.toggle('hidden', button.dataset.tab !== 'summary');
+      $('json').classList.toggle('hidden', button.dataset.tab !== 'json');
+    }));
+    $('copy-btn').addEventListener('click', () => navigator.clipboard.writeText($('json').textContent));
+    $('export-btn').addEventListener('click', () => {
+      const anchor = document.createElement('a');
+      anchor.href = URL.createObjectURL(new Blob([$('json').textContent], {type: 'application/json'}));
+      anchor.download = `0xghost-report-${Date.now()}.json`;
+      anchor.click();
+      URL.revokeObjectURL(anchor.href);
+    });
     checkServer();
   </script>
 </body>

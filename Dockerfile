@@ -1,6 +1,7 @@
 FROM kalilinux/kali-rolling
 
 ENV DEBIAN_FRONTEND=noninteractive
+ENV HOST=0.0.0.0
 
 # Basic packages, golang for go tools, python3 and pip
 RUN apt-get update && apt-get install -y --no-install-recommends \

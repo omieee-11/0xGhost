@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -11,6 +12,9 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
+
+from scope import assert_authorized_target
 
 # Optional External Dependencies
 try:
@@ -226,8 +230,10 @@ class DiscoveryScanManager:
             )
 
     def run_batch_scan(self, targets: List[str], profiles: List[str], timeout: Optional[float] = None, output_dir: str = "scan_results") -> List[ScanResult]:
+        for target in targets:
+            assert_authorized_target(target)
         out_path = Path(output_dir)
-        out_path.mkdir(exist_ok=True)
+        out_path.mkdir(parents=True, exist_ok=True)
         results = []
 
         tasks = []
@@ -254,7 +260,7 @@ class DiscoveryScanManager:
 
         # Export results to JSON
         for target in targets:
-            clean_target = target.replace("http://", "").replace("https://", "").replace("/", "_")
+            clean_target = re.sub(r"[^a-zA-Z0-9._-]", "_", urlparse(target).hostname or target)
             target_results = [asdict(r) for r in results if r.target == target]
             
             summary = {
@@ -277,6 +283,7 @@ def main() -> int:
     parser.add_argument("--profiles", "-p", nargs="+", choices=list(DISCOVERY_PROFILES.keys()), default=["DIRECTORY_BRUTE"])
     parser.add_argument("--concurrency", "-c", type=int, default=DEFAULT_CONCURRENCY, help="Parallel thread execution workers")
     parser.add_argument("--timeout", "-T", type=float, default=None, help="Scan task timeout override in seconds")
+    parser.add_argument("--output-dir", "-o", default="scan_results")
 
     args = parser.parse_args()
     target_list = [t.strip() for t in args.targets.split(",") if t.strip()]
@@ -286,7 +293,7 @@ def main() -> int:
         return 1
 
     manager = DiscoveryScanManager(concurrency=args.concurrency)
-    results = manager.run_batch_scan(target_list, args.profiles, timeout=args.timeout)
+    results = manager.run_batch_scan(target_list, args.profiles, timeout=args.timeout, output_dir=args.output_dir)
 
     print("\n" + "=" * 50)
     print("PHASE 5 DISCOVERY SCAN SUMMARY")
