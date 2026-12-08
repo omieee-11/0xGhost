@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -11,6 +12,9 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+from scope import assert_authorized_target
 
 # Logging setup
 LOG_FORMAT = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
@@ -165,8 +169,10 @@ class VulnerabilityScanManager:
         self.scanner = NucleiScanner(concurrency=concurrency)
 
     def run_vuln_scan(self, targets: List[str], profiles: List[str], output_dir: str = "scan_results") -> Dict[str, Any]:
+        for target in targets:
+            assert_authorized_target(target)
         out_path = Path(output_dir)
-        out_path.mkdir(exist_ok=True)
+        out_path.mkdir(parents=True, exist_ok=True)
         results = []
 
         with ThreadPoolExecutor(max_workers=self.scanner.concurrency) as executor:
@@ -188,7 +194,7 @@ class VulnerabilityScanManager:
         }
 
         for target in targets:
-            clean_target = target.replace("http://", "").replace("https://", "").replace("/", "_")
+            clean_target = re.sub(r"[^a-zA-Z0-9._-]", "_", urlparse(target).hostname or target)
             file_path = out_path / f"{clean_target}_vuln_results.json"
             with open(file_path, "w") as f:
                 json.dump(summary, f, indent=4)
@@ -202,12 +208,13 @@ def main():
     parser.add_argument("--profiles", "-p", nargs="+", choices=list(VULN_PROFILES.keys()), default=["ADMIN_PANELS", "EXPOSED_SECRETS"])
     parser.add_argument("--concurrency", "-c", type=int, default=NUCLEI_CONCURRENCY)
     parser.add_argument("--timeout", "-T", type=float, default=NUCLEI_TIMEOUT)
+    parser.add_argument("--output-dir", "-o", default="scan_results")
 
     args = parser.parse_args()
     target_list = [t.strip() for t in args.targets.split(",") if t.strip()]
 
     manager = VulnerabilityScanManager(concurrency=args.concurrency)
-    output = manager.run_vuln_scan(target_list, args.profiles)
+    output = manager.run_vuln_scan(target_list, args.profiles, output_dir=args.output_dir)
 
     print(f"\n[+] Vulnerability Scan Completed. Processed {len(target_list)} targets.")
     print(json.dumps(output, indent=2))

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TARGET="${1:-example.com}"
+TARGET="${1:-}"
 REPO_DIR="$HOME/0xGhost"
 REPO_URL="https://github.com/omieee-11/0xGhost.git"
+
+if [ -z "${OXGHOST_ALLOWED_TARGETS:-}" ]; then
+  echo "Set OXGHOST_ALLOWED_TARGETS to the authorized domain(s) or IP address(es) before installation." >&2
+  exit 1
+fi
 
 # Ensure repository exists and is up to date
 if [ -d "$REPO_DIR/.git" ]; then
@@ -53,14 +58,20 @@ fi
 sudo tee /usr/local/bin/0xghost >/dev/null <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-TARGET="${1:-example.com}"
+TARGET="${1:-}"
 cd "$HOME/0xGhost"
 # shellcheck disable=SC1091
 source .venv/bin/activate
+if [ -z "${OXGHOST_ALLOWED_TARGETS:-}" ]; then
+  echo "Set OXGHOST_ALLOWED_TARGETS before running 0xghost." >&2
+  exit 1
+fi
 python3 main.py "$TARGET"
 EOF
 
 sudo chmod +x /usr/local/bin/0xghost
 
-# Run immediately for current execution
-python3 main.py "$TARGET"
+# Run immediately only when a target was explicitly provided.
+if [ -n "$TARGET" ]; then
+  python3 main.py "$TARGET"
+fi

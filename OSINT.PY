@@ -2,8 +2,19 @@ import subprocess
 import sys
 import time
 import json
+import argparse
+import re
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
+
+from scope import assert_authorized_target
+
+
+def safe_slug(target):
+    parsed = urlparse(target if "://" in target else f"https://{target}")
+    host = parsed.hostname or target
+    return re.sub(r"[^a-zA-Z0-9._-]", "_", host)
 
 def run_command(args, timeout=600):
     """Executes a CLI tool and captures stdout/stderr cleanly."""
@@ -35,7 +46,7 @@ def query_crt_sh(target):
                     name_value = entry.get('name_value', '')
                     for sub in name_value.split('\n'):
                         sub = sub.strip().lower()
-                        if sub.endswith(target) and '*' not in sub:
+                        if (sub == target or sub.endswith(f".{target}")) and '*' not in sub:
                             subdomains.add(sub)
     except Exception as e:
         print(f"[!] crt.sh query failed: {e}")
@@ -68,10 +79,20 @@ def phase_1_osint(target, output_dir):
     # Always ensure root target is in the list
     discovered_subdomains.add(target.lower())
 
-    subs_list = sorted(list(discovered_subdomains))
+    subs_list = []
+    excluded_count = 0
+    for candidate in discovered_subdomains:
+        try:
+            subs_list.append(assert_authorized_target(candidate))
+        except (PermissionError, ValueError):
+            excluded_count += 1
+            continue
+    subs_list = sorted(set(subs_list))
+    if excluded_count:
+        print(f"[!] Excluded {excluded_count} discovered host(s) outside the authorized scope.")
     
     # Save raw subdomains to text file for pipe-compatible tools
-    subs_file = Path(output_dir) / f"{target}_subdomains.txt"
+    subs_file = Path(output_dir) / f"{safe_slug(target)}_subdomains.txt"
     with open(subs_file, 'w') as f:
         f.write('\n'.join(subs_list))
 
@@ -124,9 +145,10 @@ def phase_3_takeover(target, subs_file):
 
 def run_osint_scan(target, output_dir="scan_results"):
     """Main execution function designed to be imported or run standalone."""
+    target = assert_authorized_target(target)
     start_time = time.time()
     out_path = Path(output_dir)
-    out_path.mkdir(exist_ok=True)
+    out_path.mkdir(parents=True, exist_ok=True)
 
     # Execute phases
     subdomains, subs_file = phase_1_osint(target, out_path)
@@ -148,7 +170,7 @@ def run_osint_scan(target, output_dir="scan_results"):
     }
 
     # Save structured JSON
-    json_output_path = out_path / f"{target}_osint_results.json"
+    json_output_path = out_path / f"{safe_slug(target)}_osint_results.json"
     with open(json_output_path, 'w') as f:
         json.dump(results, f, indent=4)
 
@@ -156,8 +178,18 @@ def run_osint_scan(target, output_dir="scan_results"):
     return results
 
 if __name__ == "__main__":
-    target_input = input("Enter Target IP/Domain: ").strip()
+    parser = argparse.ArgumentParser(description="Phase 1 OSINT & Subdomain Discovery")
+    parser.add_argument("-t", "--target")
+    parser.add_argument("-o", "--output-dir", default="scan_results")
+    args = parser.parse_args()
+    target_input = (args.target or "").strip()
+    if not target_input:
+        try:
+            target_input = input("Enter Target IP/Domain: ").strip()
+        except EOFError:
+            target_input = ""
     if target_input:
-        run_osint_scan(target_input)
+        run_osint_scan(target_input, output_dir=args.output_dir)
     else:
         print("[-] No target specified.")
+        sys.exit(1)

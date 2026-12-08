@@ -42,8 +42,11 @@ jobs:
           echo "/home/runner/go/bin" >> $GITHUB_PATH
 
       - name: Run Master Scan
+        env:
+          TARGET: ${{ github.event.inputs.target }}
+          OXGHOST_ALLOWED_TARGETS: ${{ vars.OXGHOST_ALLOWED_TARGETS }}
         run: |
-          python3 main.py "${{ github.event.inputs.target }}"
+          python3 main.py "$TARGET"
 
       - name: Save Scan Results to Repository
         run: |

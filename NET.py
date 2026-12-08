@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import random
+import re
 import subprocess
 import sys
 import time
@@ -10,6 +11,8 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+from scope import assert_authorized_target
 
 # External dependencies check
 try:
@@ -182,8 +185,10 @@ class ScanManager:
 
     def run_network_scan(self, targets: List[str], profiles: List[str], output_dir: str = "scan_results") -> Dict[str, Any]:
         """Main execution interface for external scripts (main.py)."""
+        for target in targets:
+            assert_authorized_target(target)
         out_path = Path(output_dir)
-        out_path.mkdir(exist_ok=True)
+        out_path.mkdir(parents=True, exist_ok=True)
         results = []
 
         with ThreadPoolExecutor(max_workers=self.scanner.concurrency) as executor:
@@ -208,7 +213,9 @@ class ScanManager:
 
         # Save structured JSON
         for target in targets:
-            file_path = out_path / f"{target}_net_results.json"
+            host = urlparse(target if "://" in target else f"https://{target}").hostname or target
+            slug = re.sub(r"[^a-zA-Z0-9._-]", "_", host)
+            file_path = out_path / f"{slug}_net_results.json"
             with open(file_path, "w") as f:
                 json.dump(summary, f, indent=4)
 
@@ -224,12 +231,13 @@ def main():
     parser.add_argument("--targets", "-t", type=str, required=True, help="Comma-separated IP/domain list")
     parser.add_argument("--profiles", "-p", nargs="+", choices=list(SCAN_PROFILES.keys()), default=["FAST_TOP_100"])
     parser.add_argument("--concurrency", "-c", type=int, default=NMAP_MAX_CONCURRENCY)
+    parser.add_argument("--output-dir", "-o", default="scan_results")
     
     args = parser.parse_args()
     target_list = [t.strip() for t in args.targets.split(",") if t.strip()]
 
     manager = ScanManager(concurrency=args.concurrency)
-    output = manager.run_network_scan(target_list, args.profiles)
+    output = manager.run_network_scan(target_list, args.profiles, output_dir=args.output_dir)
     
     print(f"\n[+] Network Scan Completed. Scanned {len(target_list)} targets.")
     print(json.dumps(output, indent=2))

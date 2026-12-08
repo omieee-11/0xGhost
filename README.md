@@ -97,7 +97,7 @@ Available endpoints include:
 The project has two main execution modes:
 
 1. **CLI mode** — `main.py` runs the five phase scripts sequentially and creates a master `results.json` report.
-2. **Dashboard mode** — `app.py` accepts a scan request through Flask, starts the pipeline in a background thread, and exposes status and results through HTTP endpoints.
+2. **Dashboard mode** — `app.py` accepts an in-scope scan request through Flask, submits it to a bounded worker pool, and exposes phase status and results through HTTP endpoints.
 
 The normal CLI pipeline is:
 
@@ -114,10 +114,10 @@ main.py
   +--> LAST.py      Phase 5: content and historical discovery
   |
   v
-scan_results/*.json + results.json
+scan_results/<run-id>/*.json + results.json
 ```
 
-Each phase writes structured JSON into `scan_results/`. `main.py` then loads all JSON files in that directory and places them under the `scans` field of the master report.
+Each phase writes structured JSON into a unique run directory under `scan_results/`. `main.py` then loads those files and places them under the `scans` field of the master report.
 
 ## Repository structure
 
@@ -147,14 +147,14 @@ The central orchestrator. It:
 - Runs `OSINT.PY`, `NET.py`, `VULN.py`, `SECURITY.py`, and `LAST.py` in order.
 - Captures each script's stdout, stderr, and return code.
 - Records missing tools without immediately stopping the complete pipeline.
-- Collects JSON files from `scan_results/`.
+- Collects the current run's JSON files from its unique directory under `scan_results/`.
 - Writes `results.json` with timestamps, tool availability, execution logs, and phase results.
 
 Run it with a target argument or use its interactive prompt.
 
 ### `app.py`
 
-The Flask service. It maintains an in-memory `JOBS` dictionary, starts scans in daemon threads, and exposes status/result endpoints. Job state is not persisted, so restarting the Flask process removes active jobs from memory.
+The Flask service. It maintains an in-memory `JOBS` dictionary, runs up to two scan jobs concurrently, and exposes health, status, result, and cancellation endpoints. Job state is not persisted, so restarting the Flask process removes active jobs from memory.
 
 ### `index.html`
 
@@ -283,6 +283,7 @@ done
 ### Option 2: Use the installation script on Debian/Kali
 
 ```bash
+export OXGHOST_ALLOWED_TARGETS=example.com
 curl -fsSL https://raw.githubusercontent.com/omieee-11/0xGhost/main/install.sh -o install.sh
 chmod +x install.sh
 ./install.sh example.com
@@ -292,10 +293,11 @@ The script installs packages with `apt`, creates a virtual environment, and adds
 
 ## Running the command-line pipeline
 
-Run a complete scan with a target argument:
+Set an explicit authorization scope before using the CLI. A listed domain also authorizes its subdomains; IP addresses must match exactly:
 
 ```bash
 source .venv/bin/activate
+export OXGHOST_ALLOWED_TARGETS=example.com,192.0.2.10
 python3 main.py example.com
 ```
 
@@ -313,7 +315,7 @@ The master report is written to:
 results.json
 ```
 
-Per-phase files are written to:
+Per-phase files for the pipeline run are written to a unique directory under:
 
 ```text
 scan_results/
@@ -321,12 +323,14 @@ scan_results/
 
 ## Running individual phases
 
+The same `OXGHOST_ALLOWED_TARGETS` scope setting is required when running a phase directly.
+
 ### OSINT and subdomain discovery
 
-`OSINT.PY` accepts the target interactively:
+`OSINT.PY` accepts a target and output directory, or prompts interactively:
 
 ```bash
-python3 OSINT.PY
+python3 OSINT.PY -t example.com -o scan_results
 ```
 
 It asks for a domain or IP and writes files such as:
@@ -420,6 +424,7 @@ Install the Python dependencies, then start Flask:
 
 ```bash
 source .venv/bin/activate
+export OXGHOST_ALLOWED_TARGETS=example.com,192.0.2.10
 python3 app.py
 ```
 
@@ -428,6 +433,8 @@ Open the dashboard at:
 ```text
 http://127.0.0.1:8080
 ```
+
+Configure one or more authorized root domains or exact IP addresses before starting. Domains also authorize their subdomains. Without this setting, the API rejects scans. Discovered out-of-scope URLs are excluded before the later phases run, and the server listens on localhost by default.
 
 To start a scan through the API:
 
@@ -452,9 +459,8 @@ curl http://127.0.0.1:8080/api/result/JOB_ID
 ### Dashboard limitations
 
 - Job state is held in memory and disappears when the process restarts.
-- There is no authentication or authorization layer in the Flask app. Do not expose it directly to the public internet.
-- The dashboard is intended for trusted local or private-network use.
-- Review and test the dashboard integration before production use; the current `app.py` calls `run_pipeline` with a `results_dir` keyword while the current `main.py` defines `timeout_per_script` as its second parameter.
+- The target allowlist is a scope guard, not user authentication. Keep the dashboard on localhost or behind an authenticated private gateway; do not expose it directly to the public internet.
+- Cancelling a job stops it between phases; an active scanner process may finish its current phase first.
 
 ## Running with Docker
 
@@ -488,11 +494,15 @@ Stop the service:
 docker compose down
 ```
 
-The Compose configuration mounts the current repository into `/opt/0xGhost`, so reports created in the container are available in the working directory on the host.
+The Compose configuration mounts the current repository into `/opt/0xGhost`, so reports created in the container are available in the working directory on the host. The port is bound to localhost. Set the scope before starting:
+
+```bash
+OXGHOST_ALLOWED_TARGETS=example.com docker compose up --build
+```
 
 ## Using GitHub Actions
 
-`run_scan.yml` is designed for a manually requested scan. Move it to `.github/workflows/run_scan.yml`, commit it, and then use the **Run workflow** action from GitHub Actions.
+`run_scan.yml` is designed for a manually requested scan. Move it to `.github/workflows/run_scan.yml`, add a repository Actions variable named `OXGHOST_ALLOWED_TARGETS` containing the authorized scope, commit it, and then use the **Run workflow** action from GitHub Actions.
 
 The workflow:
 
@@ -529,15 +539,15 @@ The `run_log` records each phase's command result, return code, stdout, stderr, 
 
 ### Phase reports
 
-Depending on the target and phase, files can include:
+Depending on the target and phase, files can include the following names inside the run directory:
 
 ```text
-scan_results/<target>_subdomains.txt
-scan_results/<target>_osint_results.json
-scan_results/<target>_net_results.json
-scan_results/<target>_vuln_results.json
-scan_results/<target>_phase4_results.json
-scan_results/<target>_phase5_results.json
+scan_results/<run-id>/<target>_subdomains.txt
+scan_results/<run-id>/<target>_osint_results.json
+scan_results/<run-id>/<target>_net_results.json
+scan_results/<run-id>/<target>_vuln_results.json
+scan_results/<run-id>/<target>_phase4_results.json
+scan_results/<run-id>/<target>_phase5_results.json
 ```
 
 Target names that contain URL prefixes or paths may be normalized differently by individual phase scripts.
@@ -570,7 +580,7 @@ Install the missing tool and rerun the relevant phase.
 
 ### Partial results
 
-`main.py` intentionally reports missing tools and continues. Check both the terminal output and `results.json`, especially `missing_tools`, `tool_check_details`, and `run_log`.
+`main.py` intentionally reports missing tools and continues. Check both the terminal output and `results.json`, especially `missing_tools`, `tool_check_details`, and `run_log`. Scans are rejected unless the target is inside `OXGHOST_ALLOWED_TARGETS`.
 
 ### Nmap permission or execution errors
 
@@ -593,7 +603,7 @@ Install a suitable wordlist package or edit the wordlist paths in `LAST.py`. The
 
 ### Dashboard scan errors
 
-Check the Flask terminal output and verify that the dashboard and orchestrator interfaces match. In the current code, `app.py` passes `results_dir=RESULTS_DIR` to `run_pipeline`, while `main.py` currently accepts `target` and `timeout_per_script`. Align those function signatures before relying on dashboard-triggered scans.
+Check the Flask terminal output, verify that `OXGHOST_ALLOWED_TARGETS` includes the requested host, and confirm the required command-line tools are installed.
 
 ### GitHub Actions cannot find the workflow
 
